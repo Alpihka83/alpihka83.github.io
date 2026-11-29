@@ -8,38 +8,111 @@
 <title>Join a Rope Panic race</title>
 <style>
   :root { color-scheme: dark; font: 17px/1.55 system-ui, sans-serif; color: #fff1ce; background: #101b21; }
-  body { margin: 0; padding: 24px; min-height: 100svh; box-sizing: border-box; display: grid; place-items: center; }
-  main { width: min(100%, 420px); box-sizing: border-box; border-radius: 24px; padding: 28px; background: #1a353b; }
-  h1 { margin: 0; color: #ffce64; font-size: 2.3rem; line-height: 1.05; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; min-height: 100svh; display: grid; place-items: center; }
+  main { width: min(100%, 440px); border: 1px solid #44636a; border-radius: 24px; padding: 26px; background: #1a353b; box-shadow: 0 14px 45px #0005; }
+  h1 { margin: 0; color: #ffce64; font-size: clamp(1.8rem, 8vw, 2.3rem); line-height: 1.05; }
   p { margin: 18px 0; }
-  a { display: block; padding: 13px; border-radius: 12px; text-align: center; font-weight: 800; color: #101b21; background: #ffce64; }
-  [hidden] { display: none; }
+  a, button { display: block; width: 100%; border: 0; border-radius: 12px; padding: 13px; font: inherit; font-weight: 800; text-align: center; text-decoration: none; color: #101b21; background: #ffce64; cursor: pointer; }
+  button.secondary { margin-top: 8px; background: #c4e4da; }
+  a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #fff1ce; outline-offset: 3px; }
+  label { display: block; margin-top: 20px; font-size: .8rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+  input { width: 100%; min-width: 0; margin: 6px 0 0; border: 1px solid #66828a; border-radius: 10px; padding: 11px; color: #fff1ce; background: #10252b; font: inherit; user-select: text; -webkit-user-select: text; }
+  #room-code { font-size: 1.2rem; font-weight: 800; letter-spacing: .05em; }
+  .help { font-size: .84rem; color: #c2d5d4; }
+  #copy-status { min-height: 2.7em; margin-bottom: 0; color: #c4e4da; }
+  [hidden] { display: none !important; }
 </style>
 <main>
   <h1>ROPE PANIC!</h1>
-  <p id="status">Open the full invitation sent by the race host.</p>
-  <a id="open-game" hidden>Open Rope Panic</a>
-  <p id="fallback" hidden>If your messenger blocks the button, open this page in your browser. You can also enter the room code in Multiplayer.</p>
+  <p id="status">This invitation is incomplete. Ask the host to share a new link, or enter their room code in Multiplayer.</p>
+  <section id="invitation" hidden>
+    <a id="open-game">Open Rope Panic</a>
+    <p id="network-note" class="help" hidden>Local room: both players must be on the same Wi-Fi network.</p>
+    <label for="room-code">Room code</label>
+    <input id="room-code" readonly spellcheck="false" aria-describedby="copy-help">
+    <button id="copy-code" class="secondary" type="button">Copy room code</button>
+    <label for="invite-link">Invitation link</label>
+    <input id="invite-link" readonly spellcheck="false" aria-describedby="copy-help">
+    <button id="copy-link" class="secondary" type="button">Copy invitation link</button>
+    <p id="copy-help" class="help">You can also tap either field, then touch and hold to copy the selected text.</p>
+    <p id="fallback" class="help">If the game does not open, use your messenger's menu to open this page in your browser, then tap Open Rope Panic again. Or open Rope Panic manually → Multiplayer and paste the room code. Rope Panic must already be installed.</p>
+    <p id="copy-status" class="help" role="status" aria-live="polite"></p>
+  </section>
 </main>
 <script>
-  const route = location.hash.slice(1);
-  const online = /^join\/([a-z0-9]{4,12})$/i.exec(route);
-  const local = /^lan\/((?:[0-9]{1,3}\.){3}[0-9]{1,3})\/([0-9]{1,5})$/.exec(route);
-  let destination, code;
-  if (online) {
-    code = online[1].toUpperCase();
-    destination = 'join/' + code;
-  } else if (local && local[1].split('.').every(octet => Number(octet) <= 255) &&
-             Number(local[2]) >= 1 && Number(local[2]) <= 65535) {
-    code = local[1] + ':' + local[2];
-    destination = route;
+  const inviteBase = 'https://alpihka83.github.io/rope-panic/join/';
+
+  function roomInvitation(room) {
+    if (!/^[a-z0-9]{4,12}$/i.test(room)) return null;
+    const code = room.toUpperCase();
+    return { code, destination: 'join/' + code, link: inviteBase + '?room=' + code, local: false };
   }
-  if (destination) {
-    const button = document.getElementById('open-game');
-    button.href = 'ropepanic://race/' + destination;
-    button.hidden = false;
-    document.getElementById('status').textContent = 'Multiplayer invitation · Room ' + code;
-    document.getElementById('fallback').hidden = false;
+
+  function localInvitation(host, port) {
+    const octets = host.split('.');
+    if (octets.length !== 4 || octets.some(octet => !/^(0|[1-9][0-9]{0,2})$/.test(octet) || Number(octet) > 255) ||
+        !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return null;
+    return { code: host + ':' + port, destination: 'lan/' + host + '/' + port,
+      link: inviteBase + '?host=' + host + '&port=' + port, local: true };
+  }
+
+  function parseInvitation(search, hash) {
+    if ((search + hash).length > 512) return null;
+    if (search) {
+      // A room has one source of truth: reject duplicate, extra, or mixed parameters.
+      if (hash) return null;
+      const params = new URLSearchParams(search);
+      const keys = Array.from(params.keys());
+      if (keys.length === 1 && keys[0] === 'room') return roomInvitation(params.get('room'));
+      if (keys.length === 2 && params.has('host') && params.has('port'))
+        return localInvitation(params.get('host'), params.get('port'));
+      return null;
+    }
+    // Invitations sent by earlier game versions remain usable.
+    const route = hash.slice(1);
+    const online = /^join\/([a-z0-9]{4,12})$/i.exec(route);
+    if (online) return roomInvitation(online[1]);
+    const local = /^lan\/([^/]+)\/([^/]+)$/i.exec(route);
+    return local ? localInvitation(local[1], local[2]) : null;
+  }
+
+  function selectField(field) {
+    field.focus();
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+  }
+
+  async function copyField(field, description) {
+    const status = document.getElementById('copy-status');
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = description + ' copied.';
+      return;
+    } catch (_) {
+      // Embedded messenger browsers may block clipboard access. Keep the text selectable.
+      selectField(field);
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch (_) { /* Manual selection remains available. */ }
+      status.textContent = copied ? description + ' copied.' : 'Text selected. Touch and hold the field, then choose Copy.';
+    }
+  }
+
+  const invitation = parseInvitation(location.search, location.hash);
+  if (invitation) {
+    document.getElementById('invitation').hidden = false;
+    document.getElementById('status').textContent = 'Your race is waiting. Join the host’s room below.';
+    document.getElementById('open-game').href = 'ropepanic://race/' + invitation.destination;
+    document.getElementById('network-note').hidden = !invitation.local;
+    const code = document.getElementById('room-code');
+    const link = document.getElementById('invite-link');
+    code.value = invitation.code;
+    link.value = invitation.link;
+    code.addEventListener('click', () => selectField(code));
+    link.addEventListener('click', () => selectField(link));
+    document.getElementById('copy-code').addEventListener('click', () => copyField(code, 'Room code'));
+    document.getElementById('copy-link').addEventListener('click', () => copyField(link, 'Invitation link'));
   }
 </script>
 </html>
